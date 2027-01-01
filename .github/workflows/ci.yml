@@ -1,0 +1,241 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  security-scan:
+    name: Open-Source Secret & Placeholder Hygiene
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Scan repository for leaked secrets, private keys, and forbidden tracked files
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import re
+          import subprocess
+          import sys
+          from pathlib import Path
+
+          tracked = subprocess.check_output(["git", "ls-files"], text=True).splitlines()
+
+          # 1. Forbidden secret/key filenames must never be committed
+          forbidden_exts = (".key", ".pem", ".p12", ".sig")
+          forbidden_hits = []
+          for rel in tracked:
+              name = Path(rel).name
+              if name.endswith(forbidden_exts) or (name.startswith(".env") and name != ".env.example"):
+                  forbidden_hits.append(rel)
+              if "tauri.signing.key" in name:
+                  forbidden_hits.append(rel)
+
+          if forbidden_hits:
+              print("ERROR: Forbidden secret/key files tracked in git:", forbidden_hits)
+              sys.exit(1)
+
+          # 2. Verify src-tauri/tauri.conf.json uses open-source placeholders (no hardcoded repo or key)
+          tauri_conf = Path("src-tauri/tauri.conf.json")
+          if tauri_conf.is_file():
+              cfg = json.loads(tauri_conf.read_text(encoding="utf-8"))
+              updater = cfg.get("plugins", {}).get("updater", {})
+              pubkey = updater.get("pubkey", "")
+              endpoints = updater.get("endpoints", [])
+              if pubkey != "__WOKCRAFT_UPDATER_PUBKEY__":
+                  print(f"ERROR: src-tauri/tauri.conf.json pubkey must be placeholder, got: {pubkey!r}")
+                  sys.exit(1)
+              if not endpoints or any("__WOKCRAFT_REPO__" not in ep for ep in endpoints):
+                  print(f"ERROR: src-tauri/tauri.conf.json endpoints must use __WOKCRAFT_REPO__ placeholder: {endpoints!r}")
+                  sys.exit(1)
+
+          # 3. Scan source files for common secret token patterns
+          patterns = [
+              ("Private Key Header", re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY-----")),
+              ("OpenAI/DeepSeek Secret", re.compile(r"\bsk-[A-Za-z0-9]{24,}\b")),
+              ("Anthropic Secret", re.compile(r"\bsk-ant-[A-Za-z0-9_-]{24,}\b")),
+              ("Google API Key", re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b")),
+              ("GitHub Classic Token", re.compile(r"\bghp_[A-Za-z0-9]{36}\b")),
+              ("GitHub Fine-Grained Token", re.compile(r"\bgithub_pat_[A-Za-z0-9_]{30,}\b")),
+              ("Minisign Secret Key", re.compile(r"untrusted comment:.*minisign secret key", re.IGNORECASE)),
+          ]
+
+          skip_files = {"pnpm-lock.yaml", "Cargo.lock", ".github/workflows/ci.yml"}
+          skip_exts = (".png", ".ico", ".webp", ".jpg", ".jpeg", ".db", ".tar.gz", ".zst", ".woff2")
+          hits = []
+          for rel in tracked:
+              if rel in skip_files or rel.endswith(skip_exts):
+                  continue
+              p = Path(rel)
+              if not p.is_file():
+                  continue
+              try:
+                  content = p.read_text(encoding="utf-8", errors="ignore")
+              except OSError:
+                  continue
+              for label, pat in patterns:
+                  if pat.search(content):
+                      hits.append((rel, label))
+
+          if hits:
+              for rel, label in hits:
+                  print(f"ERROR: Potential secret detected ({label}) in {rel}")
+              sys.exit(1)
+
+          print(f"Security hygiene scan passed ({len(tracked)} tracked files checked, 0 leaks).")
+          PY
+
+  etl-validate:
+    name: ETL Build & License Compliance
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build knowledge.db via ETL
+        run: python3 etl/build_knowledge_db.py
+
+      - name: Verify SQLite integrity, core tables, and MIT-compatible licenses
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import sqlite3
+          import sys
+          from pathlib import Path
+
+          db_path = Path("data/built/knowledge.db")
+          if not db_path.is_file():
+              print("ERROR: data/built/knowledge.db was not generated")
+              sys.exit(1)
+
+          conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+          cur = conn.cursor()
+
+          check = cur.execute("PRAGMA integrity_check").fetchone()[0]
+          assert check == "ok", f"SQLite integrity_check failed: {check}"
+
+          required_tables = [
+              "meta_info",
+              "meta_attributions",
+              "recipes",
+              "ingredients",
+              "recipe_ingredients",
+              "recipe_steps",
+              "concepts",
+              "cookware",
+              "learning_tracks",
+              "skill_nodes",
+              "flavor_matrices",
+              "troubleshooting_cases",
+              "recipes_fts",
+          ]
+          for table in required_tables:
+              count = cur.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+              assert count > 0, f"Table {table} must not be empty"
+              print(f"  OK {table}: {count} rows")
+
+          allowlist = {"Unlicense", "CC0-1.0", "MIT", "BSD-2-Clause", "BSD-3-Clause", "Apache-2.0", "CC-BY-4.0"}
+          for source_name, lic in cur.execute("SELECT source_name, license FROM meta_attributions").fetchall():
+              assert lic in allowlist, f"Disallowed license {lic!r} for source {source_name!r}"
+
+          conn.close()
+          print("ETL integrity and license compliance checks passed.")
+          PY
+
+  frontend:
+    name: Frontend Typecheck, Lint, Test & Build
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build offline knowledge assets
+        run: pnpm etl
+
+      - name: TypeScript typecheck
+        run: pnpm typecheck
+
+      - name: ESLint
+        run: pnpm lint
+
+      - name: Unit tests
+        run: pnpm test
+
+      - name: Production Vite build
+        run: pnpm build
+
+  rust:
+    name: Rust Format, Clippy, Workspace & Upgrade Preservation Tests
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Tauri v2 Linux system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            libssl-dev \
+            libsecret-1-dev \
+            pkg-config
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Prepare knowledge.db resource & dist directory for Tauri build script
+        run: |
+          python3 etl/build_knowledge_db.py
+          mkdir -p dist
+
+      - name: Cargo fmt check
+        run: cargo fmt --all -- --check
+
+      - name: Cargo clippy (-D warnings)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Cargo workspace tests
+        run: cargo test --workspace
+
+      - name: Zero-overwrite upgrade preservation regression test
+        run: cargo test -p wokcraft-core --test upgrade_preservation

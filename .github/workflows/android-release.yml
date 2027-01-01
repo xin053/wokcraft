@@ -1,0 +1,228 @@
+name: Build & Release Android APK
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+      - 'android-v*.*.*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to publish (e.g. v0.1.0)'
+        required: true
+        default: 'v0.1.0'
+        type: string
+      draft:
+        description: 'Publish as draft release'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-android-apk:
+    name: Build Android ARM64 APK
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release tag and version
+        id: meta
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          VERSION="${TAG#android-}"
+          VERSION="${VERSION#v}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "Resolved TAG=${TAG}, VERSION=${VERSION}"
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Build offline knowledge.db via ETL
+        run: python3 etl/build_knowledge_db.py
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install frontend dependencies & build dist
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+
+      - name: Setup Java 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Android SDK & NDK
+        id: android
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=${SDK_ROOT}" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=${SDK_ROOT}" >> "$GITHUB_ENV"
+
+          # Pick latest preinstalled NDK, or install if absent
+          NDK_DIR=""
+          if [ -d "${SDK_ROOT}/ndk" ]; then
+            NDK_DIR="$(find "${SDK_ROOT}/ndk" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1 || true)"
+          fi
+          if [ -z "${NDK_DIR}" ]; then
+            yes | "${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" --install "ndk;27.2.12479018" >/dev/null
+            NDK_DIR="${SDK_ROOT}/ndk/27.2.12479018"
+          fi
+          echo "NDK_HOME=${NDK_DIR}" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=${NDK_DIR}" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=${NDK_DIR}" >> "$GITHUB_ENV"
+
+          BUILD_TOOLS="$(find "${SDK_ROOT}/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+          echo "${BUILD_TOOLS}" >> "$GITHUB_PATH"
+          echo "Using SDK=${SDK_ROOT}, NDK=${NDK_DIR}, BUILD_TOOLS=${BUILD_TOOLS}"
+
+      - name: Setup Rust stable with Android targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Cache Rust cargo artifacts
+        uses: swatinem/rust-cache@v2
+        with:
+          shared-key: android-arm64
+
+      - name: Initialize Tauri Android project
+        run: pnpm tauri android init --ci
+
+      - name: Allow cleartext local network traffic (optional local Ollama)
+        shell: bash
+        run: |
+          MANIFEST="src-tauri/gen/android/app/src/main/AndroidManifest.xml"
+          if [ -f "$MANIFEST" ] && ! grep -q "usesCleartextTraffic" "$MANIFEST"; then
+            sed -i 's/<application /<application android:usesCleartextTraffic="true" /' "$MANIFEST"
+          fi
+
+      - name: Build Android ARM64 release APK
+        run: pnpm tauri android build --apk --target aarch64
+
+      - name: Align & Sign Android APK for direct installation
+        id: sign
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          mkdir -p release-artifacts
+          RAW_APK="$(find src-tauri/gen/android/app/build/outputs/apk -type f -name '*.apk' | head -n 1)"
+          if [ -z "$RAW_APK" ]; then
+            echo "ERROR: No APK produced by tauri android build" >&2
+            exit 1
+          fi
+          echo "Found built APK: ${RAW_APK}"
+
+          ALIGNED_APK="release-artifacts/aligned.apk"
+          FINAL_APK="release-artifacts/WokCraft-${{ steps.meta.outputs.version }}-android-arm64.apk"
+
+          zipalign -f -p 4 "${RAW_APK}" "${ALIGNED_APK}"
+
+          KEYSTORE_PATH="/tmp/wokcraft-signing.jks"
+          if [ -n "${ANDROID_KEYSTORE_BASE64}" ]; then
+            echo "${ANDROID_KEYSTORE_BASE64}" | base64 -d > "${KEYSTORE_PATH}"
+            KS_PASS="${ANDROID_KEYSTORE_PASSWORD}"
+            KEY_ALIAS="${ANDROID_KEY_ALIAS}"
+            KEY_PASS="${ANDROID_KEY_PASSWORD:-${KS_PASS}}"
+            SIGN_MODE="release-keystore"
+          else
+            # Ephemeral community build keystore (zero secrets stored in repo)
+            KS_PASS="wokcraft-community-build"
+            KEY_ALIAS="wokcraft"
+            KEY_PASS="${KS_PASS}"
+            keytool -genkeypair -v \
+              -keystore "${KEYSTORE_PATH}" \
+              -storepass "${KS_PASS}" \
+              -keypass "${KEY_PASS}" \
+              -alias "${KEY_ALIAS}" \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=WokCraft Open Source, OU=Community, O=WokCraft, L=Cloud, S=CI, C=CN"
+            SIGN_MODE="ephemeral-community-keystore"
+          fi
+
+          apksigner sign \
+            --ks "${KEYSTORE_PATH}" \
+            --ks-pass "pass:${KS_PASS}" \
+            --ks-key-alias "${KEY_ALIAS}" \
+            --key-pass "pass:${KEY_PASS}" \
+            --out "${FINAL_APK}" \
+            "${ALIGNED_APK}"
+
+          apksigner verify --verbose "${FINAL_APK}"
+          rm -f "${KEYSTORE_PATH}" "${ALIGNED_APK}"
+
+          (cd release-artifacts && sha256sum "$(basename "${FINAL_APK}")" > "$(basename "${FINAL_APK}").sha256")
+          ls -lh release-artifacts/
+          echo "apk_path=${FINAL_APK}" >> "$GITHUB_OUTPUT"
+          echo "sha_path=${FINAL_APK}.sha256" >> "$GITHUB_OUTPUT"
+          echo "sign_mode=${SIGN_MODE}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload APK build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: wokcraft-android-arm64-apk
+          path: release-artifacts/*
+
+      - name: Publish Android APK to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.meta.outputs.tag }}"
+          VERSION="${{ steps.meta.outputs.version }}"
+          APK_FILE="${{ steps.sign.outputs.apk_path }}"
+          SHA_FILE="${{ steps.sign.outputs.sha_path }}"
+          SIGN_MODE="${{ steps.sign.outputs.sign_mode }}"
+
+          NOTES="## WokCraft（灶艺）${TAG} — Android 安装包发布
+
+          - **平台架构**：Android ARM64 (\`aarch64-linux-android\`)，适配主流 64 位安卓手机与平板
+          - **离线就绪**：内置完整 \`knowledge.db\`（24 道经典中餐、原理先行步骤卡、59 种食材调料百科、交互式 SVG 图解、FSRS 复习与多菜并行时间轴），免登录零服务端
+          - **签名方式**：\`${SIGN_MODE}\`（首次安装如系统提示「未知来源应用」，允许安装即可）
+          - **校验文件**：随包附带 \`.sha256\` 校验和"
+
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" "${APK_FILE}" "${SHA_FILE}" --clobber
+          else
+            DRAFT_FLAG=""
+            if [ "${{ inputs.draft }}" = "true" ]; then
+              DRAFT_FLAG="--draft"
+            fi
+            gh release create "${TAG}" "${APK_FILE}" "${SHA_FILE}" \
+              --title "WokCraft ${TAG} (Android)" \
+              --notes "${NOTES}" \
+              ${DRAFT_FLAG}
+          fi

@@ -1,0 +1,18 @@
+[package]
+name = "wokcraft-mcp-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Standalone stdio MCP Server binary for WokCraft (灶艺)."
+
+[[bin]]
+name = "wokcraft-mcp"
+path = "src/main.rs"
+
+[dependencies]
+wokcraft-core = { path = "../wokcraft-core" }
+tokio = { workspace = true }
+rmcp = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }

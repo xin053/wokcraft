@@ -1,0 +1,44 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Build outputs
+dist/
+build/
+src-tauri/target/
+src-tauri/gen/
+
+# Secrets, signing keys & local environment (NEVER commit)
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.p12
+*.sig
+tauri.signing.key*
+
+# Local runtime user data & generated databases
+*.db-shm
+*.db-wal
+user.db
+settings.local.json
+data/cache/
+data/raw-upstream/
+
+# OS & editor artifacts
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+*.log
+
+# Local VM staging & CI release outputs
+upload/
+cook.md
+release-artifacts/
+data/built/
+public/knowledge-preview.json
+

@@ -1,0 +1,165 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: light dark;
+
+  /* Warm Ceramic (Light) & Cast-Iron Charcoal (Dark) Design Tokens */
+  --bg-canvas-light: #faf6f0;
+  --bg-canvas-dark: #161412;
+  --bg-surface-light: #ffffff;
+  --bg-surface-dark: #211e1b;
+  --bg-subtle-light: #f3ece2;
+  --bg-subtle-dark: #2b2723;
+
+  --text-primary-light: #261e18;
+  --text-primary-dark: #f4eee6;
+  --text-secondary-light: #6b5d52;
+  --text-secondary-dark: #b3a79c;
+
+  --border-subtle-light: #e7ddd0;
+  --border-subtle-dark: #38322c;
+
+  /* Brand Accent: Terracotta Wok Flame & Celadon Freshness */
+  --accent-fire-light: #c84b24;
+  --accent-fire-dark: #f0764b;
+  --accent-jade-light: #2d7a58;
+  --accent-jade-dark: #54b88a;
+  --accent-amber-light: #b87414;
+  --accent-amber-dark: #e6a842;
+
+  --bg-canvas: var(--bg-canvas-light);
+  --bg-surface: var(--bg-surface-light);
+  --bg-subtle: var(--bg-subtle-light);
+  --text-primary: var(--text-primary-light);
+  --text-secondary: var(--text-secondary-light);
+  --border-subtle: var(--border-subtle-light);
+  --accent-fire: var(--accent-fire-light);
+  --accent-jade: var(--accent-jade-light);
+  --accent-amber: var(--accent-amber-light);
+
+  @media (prefers-color-scheme: dark) {
+    --bg-canvas: var(--bg-canvas-dark);
+    --bg-surface: var(--bg-surface-dark);
+    --bg-subtle: var(--bg-subtle-dark);
+    --text-primary: var(--text-primary-dark);
+    --text-secondary: var(--text-secondary-dark);
+    --border-subtle: var(--border-subtle-dark);
+    --accent-fire: var(--accent-fire-dark);
+    --accent-jade: var(--accent-jade-dark);
+    --accent-amber: var(--accent-amber-dark);
+  }
+
+  @supports (color: light-dark(white, black)) {
+    --bg-canvas: light-dark(var(--bg-canvas-light), var(--bg-canvas-dark));
+    --bg-surface: light-dark(var(--bg-surface-light), var(--bg-surface-dark));
+    --bg-subtle: light-dark(var(--bg-subtle-light), var(--bg-subtle-dark));
+    --text-primary: light-dark(var(--text-primary-light), var(--text-primary-dark));
+    --text-secondary: light-dark(var(--text-secondary-light), var(--text-secondary-dark));
+    --border-subtle: light-dark(var(--border-subtle-light), var(--border-subtle-dark));
+    --accent-fire: light-dark(var(--accent-fire-light), var(--accent-fire-dark));
+    --accent-jade: light-dark(var(--accent-jade-light), var(--accent-jade-dark));
+    --accent-amber: light-dark(var(--accent-amber-light), var(--accent-amber-dark));
+  }
+
+  accent-color: var(--accent-fire);
+  --scrollbar-track: var(--bg-subtle);
+  --scrollbar-thumb: var(--border-subtle);
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+}
+
+@supports not (scrollbar-color: auto) {
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: var(--scrollbar-thumb);
+    border-radius: 6px;
+  }
+  ::-webkit-scrollbar-track {
+    background: var(--scrollbar-track);
+  }
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  min-height: 100%;
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family:
+    'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans SC',
+    system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Native modal dialog scroll containment per Modern Web Guidance */
+dialog:modal {
+  overscroll-behavior: contain;
+  background-color: var(--bg-surface);
+  color: var(--text-primary);
+  border: 1px solid var(--border-subtle);
+  border-radius: 1rem;
+  padding: 0;
+  max-height: 88dvh;
+  box-shadow: 0 24px 64px rgb(0 0 0 / 0.28);
+}
+
+dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background: rgb(15 12 10 / 0.56);
+  backdrop-filter: blur(4px);
+}
+
+.wok-card {
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: 1rem;
+}
+
+.wok-subtle {
+  background-color: var(--bg-subtle);
+}
+
+.wok-btn-primary {
+  background-color: var(--accent-fire);
+  color: #ffffff;
+  border-radius: 0.75rem;
+  font-weight: 600;
+  transition: opacity 150ms ease, transform 120ms ease;
+}
+
+.wok-btn-primary:hover {
+  opacity: 0.92;
+}
+
+.wok-btn-primary:active {
+  transform: scale(0.985);
+}
+
+.wok-btn-secondary {
+  background-color: var(--bg-subtle);
+  color: var(--text-primary);
+  border: 1px solid var(--border-subtle);
+  border-radius: 0.75rem;
+  font-weight: 500;
+  transition: border-color 150ms ease, background-color 150ms ease;
+}
+
+.wok-btn-secondary:hover {
+  border-color: var(--accent-fire);
+}
